@@ -99,15 +99,30 @@ object Ssh {
         val repo = PinnedRepo(m.hostKey)
         val jsch = JSch()
         jsch.hostKeyRepository = repo
+        try {
+            if (m.auth == AuthMode.KEY) {
+                jsch.addIdentity(
+                    "remote-power-key",
+                    m.privateKey.trim().toByteArray() + "\n".toByteArray(),
+                    null,
+                    m.passphrase.takeIf { it.isNotEmpty() }?.toByteArray(),
+                )
+            }
+        } catch (e: Exception) {
+            return@withContext SshResult(false, "Chave privada inválida ou passphrase errada: ${e.message}")
+        }
         val session = jsch.getSession(m.user, m.host, m.sshPort)
         try {
-            session.setPassword(m.password)
+            if (m.auth == AuthMode.PASSWORD) session.setPassword(m.password)
             session.setConfig("StrictHostKeyChecking", "yes")
-            session.setConfig("PreferredAuthentications", "password,keyboard-interactive")
+            session.setConfig(
+                "PreferredAuthentications",
+                if (m.auth == AuthMode.KEY) "publickey" else "password,keyboard-interactive",
+            )
             session.connect(8000)
             val ch = session.openChannel("exec") as ChannelExec
             ch.setCommand(command(m, a))
-            // sudo -S lê a palavra-passe do stdin
+            // sudo -S lê a palavra-passe do stdin (com chave SSH, só se houver palavra-passe sudo)
             ch.setInputStream(ByteArrayInputStream("${m.password}\n".toByteArray()))
             ch.connect(5000)
             val deadline = System.currentTimeMillis() + 8000

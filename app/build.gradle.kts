@@ -40,4 +40,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // Fork mantido do JSch (suporta ed25519, rsa-sha2, etc.)
     implementation("com.github.mwiede:jsch:0.2.20")
+    // Necessário para chaves ed25519 no Android
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 }

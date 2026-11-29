@@ -1,5 +1,8 @@
 package com.remotepower
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -129,6 +132,16 @@ private fun MachineCard(
 private fun EditDialog(m: Machine, isNew: Boolean, onDismiss: () -> Unit, onSave: (Machine) -> Unit, onDelete: () -> Unit) {
     var d by remember { mutableStateOf(m) }
     val macOk = runCatching { Wol.parseMac(d.mac) }.isSuccess
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let {
+            runCatching {
+                val txt = ctx.contentResolver.openInputStream(it)!!.use { s -> s.readBytes().decodeToString() }
+                require("PRIVATE KEY" in txt) { "Ficheiro não parece uma chave privada" }
+                d = d.copy(privateKey = txt)
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (isNew) "Nova máquina" else "Editar máquina") },
@@ -155,8 +168,26 @@ private fun EditDialog(m: Machine, isNew: Boolean, onDismiss: () -> Unit, onSave
                     singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
                 OutlinedTextField(d.user, { d = d.copy(user = it.trim()) }, label = { Text("Utilizador SSH") }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(d.auth == AuthMode.PASSWORD, { d = d.copy(auth = AuthMode.PASSWORD) }, label = { Text("Palavra-passe") })
+                    FilterChip(d.auth == AuthMode.KEY, { d = d.copy(auth = AuthMode.KEY) }, label = { Text("Chave SSH") })
+                }
+                if (d.auth == AuthMode.KEY) {
+                    OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) {
+                        Text(if (d.privateKey.isBlank()) "Importar chave privada…" else "Chave carregada (substituir)")
+                    }
+                    OutlinedTextField(
+                        d.privateKey, { d = d.copy(privateKey = it) }, label = { Text("…ou cole a chave privada") },
+                        minLines = 3, maxLines = 5,
+                    )
+                    OutlinedTextField(
+                        d.passphrase, { d = d.copy(passphrase = it) }, label = { Text("Passphrase da chave (se tiver)") },
+                        singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    )
+                }
                 OutlinedTextField(
-                    d.password, { d = d.copy(password = it) }, label = { Text("Palavra-passe") },
+                    d.password, { d = d.copy(password = it) },
+                    label = { Text(if (d.auth == AuthMode.KEY) "Palavra-passe sudo (opcional)" else "Palavra-passe") },
                     singleLine = true, visualTransformation = PasswordVisualTransformation(),
                 )
                 if (d.os == OsType.LINUX) {
@@ -171,7 +202,7 @@ private fun EditDialog(m: Machine, isNew: Boolean, onDismiss: () -> Unit, onSave
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(d) }, enabled = d.host.isNotBlank() && macOk) { Text("Guardar") }
+            TextButton(onClick = { onSave(d) }, enabled = d.host.isNotBlank() && macOk && (d.auth == AuthMode.PASSWORD || d.privateKey.contains("PRIVATE KEY"))) { Text("Guardar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )

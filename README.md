@@ -26,5 +26,5 @@ App Android (Kotlin + Jetpack Compose) para ver o estado de máquinas na LAN e *
 
 ## Limitações
 - Suspender: WoL a partir de suspensão depende do hardware/driver.
-- Autenticação por chave SSH ainda não implementada (só palavra-passe).
+- Chave SSH: importe a chave **privada** (OpenSSH/PEM, ed25519/rsa/ecdsa; sem passphrase ou com passphrase) por ficheiro ou colando o texto. A chave fica cifrada no Keystore. Gere o par no PC (`ssh-keygen -t ed25519`) e instale a pública na máquina (`ssh-copy-id`). No Windows, para utilizadores administradores a pública vai em `C:\ProgramData\ssh\administrators_authorized_keys`.
 - Não compilado/testado em dispositivo neste ambiente — validar no primeiro build.

@@ -6,6 +6,8 @@ import java.util.UUID
 
 enum class OsType { LINUX, WINDOWS }
 
+enum class AuthMode { PASSWORD, KEY }
+
 enum class Status { UNKNOWN, ON, OFF }
 
 data class Machine(
@@ -19,6 +21,10 @@ data class Machine(
     val user: String = "",
     val password: String = "",
     val useSudo: Boolean = true,
+    val auth: AuthMode = AuthMode.PASSWORD,
+    /** Chave privada em texto (OpenSSH/PEM). */
+    val privateKey: String = "",
+    val passphrase: String = "",
     /** Chave pública do host (base64), guardada no primeiro contacto (TOFU). */
     val hostKey: String? = null,
 ) {
@@ -26,6 +32,7 @@ data class Machine(
         put("id", id); put("name", name); put("mac", mac); put("host", host)
         put("broadcast", broadcast); put("os", os.name); put("sshPort", sshPort)
         put("user", user); put("password", password); put("useSudo", useSudo)
+        put("auth", auth.name); put("privateKey", privateKey); put("passphrase", passphrase)
         put("hostKey", hostKey ?: JSONObject.NULL)
     }
 
@@ -41,6 +48,9 @@ data class Machine(
             user = o.optString("user"),
             password = o.optString("password"),
             useSudo = o.optBoolean("useSudo", true),
+            auth = runCatching { AuthMode.valueOf(o.optString("auth")) }.getOrDefault(AuthMode.PASSWORD),
+            privateKey = o.optString("privateKey"),
+            passphrase = o.optString("passphrase"),
             hostKey = if (o.isNull("hostKey")) null else o.optString("hostKey"),
         )
 
