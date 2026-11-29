@@ -1,0 +1,178 @@
+package com.remotepower
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RemotePowerApp(vm: MainViewModel) {
+    MaterialTheme(colorScheme = if (androidx.compose.foundation.isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+        val snack = remember { SnackbarHostState() }
+        var editing by remember { mutableStateOf<Machine?>(null) }
+        var confirm by remember { mutableStateOf<Pair<Machine, PowerAction>?>(null) }
+
+        LaunchedEffect(Unit) { vm.messages.collect { snack.showSnackbar(it) } }
+
+        Scaffold(
+            topBar = { TopAppBar(title = { Text("Remote Power") }) },
+            snackbarHost = { SnackbarHost(snack) },
+            floatingActionButton = {
+                FloatingActionButton(onClick = { editing = Machine() }) { Icon(Icons.Default.Add, "Adicionar") }
+            },
+        ) { pad ->
+            if (vm.machines.isEmpty()) {
+                Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Sem máquinas. Toque em + para adicionar.")
+                }
+            } else {
+                LazyColumn(Modifier.padding(pad), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(vm.machines, key = { it.id }) { m ->
+                        MachineCard(
+                            m, vm.status[m.id] ?: Status.UNKNOWN, vm.busy[m.id] == true,
+                            onEdit = { editing = m },
+                            onWake = { vm.wake(m) },
+                            onSuspend = { confirm = m to PowerAction.SUSPEND },
+                            onShutdown = { confirm = m to PowerAction.SHUTDOWN },
+                        )
+                    }
+                }
+            }
+        }
+
+        editing?.let { m ->
+            EditDialog(
+                m, isNew = vm.machines.none { it.id == m.id },
+                onDismiss = { editing = null },
+                onSave = { vm.upsert(it); editing = null },
+                onDelete = { vm.delete(m); editing = null },
+            )
+        }
+        confirm?.let { (m, a) ->
+            val what = if (a == PowerAction.SHUTDOWN) "desligar" else "suspender"
+            AlertDialog(
+                onDismissRequest = { confirm = null },
+                title = { Text("Confirmar") },
+                text = { Text("Deseja $what ${m.name}?") },
+                confirmButton = { TextButton(onClick = { vm.power(m, a); confirm = null }) { Text("Sim") } },
+                dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancelar") } },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MachineCard(
+    m: Machine, status: Status, busy: Boolean,
+    onEdit: () -> Unit, onWake: () -> Unit, onSuspend: () -> Unit, onShutdown: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(14.dp).clip(CircleShape).background(
+                        when (status) {
+                            Status.ON -> Color(0xFF2E7D32)
+                            Status.OFF -> Color(0xFFC62828)
+                            Status.UNKNOWN -> Color.Gray
+                        },
+                    ),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(m.name.ifBlank { m.host }, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${m.host} · ${m.os.name.lowercase()} · " +
+                            when (status) { Status.ON -> "ligada"; Status.OFF -> "desligada"; Status.UNKNOWN -> "a verificar…" },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, "Editar") }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = onWake, enabled = !busy && status != Status.ON, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.PowerSettingsNew, null); Spacer(Modifier.width(4.dp)); Text("Ligar")
+                }
+                FilledTonalButton(onClick = onSuspend, enabled = !busy && status == Status.ON, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.Bedtime, null); Spacer(Modifier.width(4.dp)); Text("Suspender")
+                }
+                FilledTonalButton(
+                    onClick = onShutdown, enabled = !busy && status == Status.ON, modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                ) {
+                    Icon(Icons.Default.PowerOff, null); Spacer(Modifier.width(4.dp)); Text("Desligar")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditDialog(m: Machine, isNew: Boolean, onDismiss: () -> Unit, onSave: (Machine) -> Unit, onDelete: () -> Unit) {
+    var d by remember { mutableStateOf(m) }
+    val macOk = runCatching { Wol.parseMac(d.mac) }.isSuccess
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isNew) "Nova máquina" else "Editar máquina") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(d.name, { d = d.copy(name = it) }, label = { Text("Nome") }, singleLine = true)
+                OutlinedTextField(d.host, { d = d.copy(host = it.trim()) }, label = { Text("IP / hostname") }, singleLine = true)
+                OutlinedTextField(
+                    d.mac, { d = d.copy(mac = it) }, label = { Text("MAC (AA:BB:CC:DD:EE:FF)") },
+                    singleLine = true, isError = d.mac.isNotEmpty() && !macOk,
+                )
+                OutlinedTextField(d.broadcast, { d = d.copy(broadcast = it.trim()) }, label = { Text("Broadcast (ex.: 192.168.1.255)") }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OsType.entries.forEach { os ->
+                        FilterChip(
+                            selected = d.os == os,
+                            onClick = { d = d.copy(os = os, useSudo = os == OsType.LINUX) },
+                            label = { Text(os.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    d.sshPort.toString(), { d = d.copy(sshPort = it.toIntOrNull() ?: 22) }, label = { Text("Porta SSH") },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                OutlinedTextField(d.user, { d = d.copy(user = it.trim()) }, label = { Text("Utilizador SSH") }, singleLine = true)
+                OutlinedTextField(
+                    d.password, { d = d.copy(password = it) }, label = { Text("Palavra-passe") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                )
+                if (d.os == OsType.LINUX) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(d.useSudo, { d = d.copy(useSudo = it) }); Spacer(Modifier.width(8.dp)); Text("Usar sudo")
+                    }
+                }
+                if (d.hostKey != null) {
+                    TextButton(onClick = { d = d.copy(hostKey = null) }) { Text("Repor chave SSH do host") }
+                }
+                if (!isNew) TextButton(onClick = onDelete) { Text("Apagar máquina", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(d) }, enabled = d.host.isNotBlank() && macOk) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}

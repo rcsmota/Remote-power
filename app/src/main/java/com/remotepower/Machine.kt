@@ -1,0 +1,53 @@
+package com.remotepower
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+enum class OsType { LINUX, WINDOWS }
+
+enum class Status { UNKNOWN, ON, OFF }
+
+data class Machine(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val mac: String = "",
+    val host: String = "",
+    val broadcast: String = "255.255.255.255",
+    val os: OsType = OsType.LINUX,
+    val sshPort: Int = 22,
+    val user: String = "",
+    val password: String = "",
+    val useSudo: Boolean = true,
+    /** Chave pública do host (base64), guardada no primeiro contacto (TOFU). */
+    val hostKey: String? = null,
+) {
+    fun toJson() = JSONObject().apply {
+        put("id", id); put("name", name); put("mac", mac); put("host", host)
+        put("broadcast", broadcast); put("os", os.name); put("sshPort", sshPort)
+        put("user", user); put("password", password); put("useSudo", useSudo)
+        put("hostKey", hostKey ?: JSONObject.NULL)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject) = Machine(
+            id = o.getString("id"),
+            name = o.optString("name"),
+            mac = o.optString("mac"),
+            host = o.optString("host"),
+            broadcast = o.optString("broadcast", "255.255.255.255"),
+            os = runCatching { OsType.valueOf(o.optString("os")) }.getOrDefault(OsType.LINUX),
+            sshPort = o.optInt("sshPort", 22),
+            user = o.optString("user"),
+            password = o.optString("password"),
+            useSudo = o.optBoolean("useSudo", true),
+            hostKey = if (o.isNull("hostKey")) null else o.optString("hostKey"),
+        )
+
+        fun listToJson(l: List<Machine>) = JSONArray().also { a -> l.forEach { a.put(it.toJson()) } }.toString()
+        fun listFromJson(s: String): List<Machine> {
+            val a = JSONArray(s)
+            return List(a.length()) { fromJson(a.getJSONObject(it)) }
+        }
+    }
+}
