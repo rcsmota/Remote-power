@@ -32,6 +32,7 @@ fun RemotePowerApp(vm: MainViewModel) {
         val snack = remember { SnackbarHostState() }
         var editing by remember { mutableStateOf<Machine?>(null) }
         var discovering by remember { mutableStateOf(false) }
+        var showHelp by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf<Pair<Machine, PowerAction>?>(null) }
 
         LaunchedEffect(Unit) { vm.messages.collect { snack.showSnackbar(it) } }
@@ -41,6 +42,7 @@ fun RemotePowerApp(vm: MainViewModel) {
                 TopAppBar(
                     title = { Text("Remote Power") },
                     actions = {
+                        IconButton(onClick = { showHelp = true }) { Icon(Icons.Default.Info, "O que configurar") }
                         IconButton(onClick = { discovering = true; vm.startDiscovery() }) {
                             Icon(Icons.Default.Search, "Descobrir máquinas")
                         }
@@ -70,6 +72,8 @@ fun RemotePowerApp(vm: MainViewModel) {
                 }
             }
         }
+
+        if (showHelp) HelpDialog(onDismiss = { showHelp = false })
 
         if (discovering) {
             DiscoveryDialog(
