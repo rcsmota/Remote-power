@@ -10,6 +10,9 @@ App Android (Kotlin + Jetpack Compose) para ver o estado de máquinas na LAN e *
   - Windows: `shutdown /s /t 0` e `rundll32 powrprof.dll,SetSuspendState 0,1,0`.
 - Credenciais guardadas cifradas (Android Keystore). Chave do host SSH fixada no 1.º contacto (TOFU); se mudar, a ligação é recusada.
 
+## Descoberta de máquinas
+O botão 🔍 varre a sub-rede Wi-Fi (até /22) por TCP (22, 445, 3389, 135, 80, 443) e lista IP, nome e MAC. O MAC vem de: NetBIOS/UDP 137 (Windows e Samba), tabela ARP (só Android ≤ 9; as versões novas bloqueiam) ou, se faltar, do botão **Obter MAC por SSH** na ficha da máquina (lê a interface com esse IP em Linux ou Windows). O broadcast é calculado pela sub-rede. Máquinas com firewall que bloqueia tudo não aparecem.
+
 ## Compilar
 `./gradlew assembleDebug` (precisa de Android SDK) ou use o workflow *Build APK* no GitHub Actions. APK em `app/build/outputs/apk/debug/`.
 

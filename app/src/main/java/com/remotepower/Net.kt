@@ -64,7 +64,14 @@ enum class PowerAction { SHUTDOWN, SUSPEND }
 
 data class SshResult(val ok: Boolean, val message: String, val learnedHostKey: String? = null)
 
+data class ExecResult(val exit: Int, val out: String, val learnedHostKey: String?, val error: String? = null)
+
+data class MacInfo(val mac: String?, val os: OsType?, val learnedHostKey: String?, val error: String? = null)
+
 object Ssh {
+    private val IPV4 = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+    private val MAC_RE = Regex("([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}")
+
     fun command(m: Machine, a: PowerAction): String = when (m.os) {
         OsType.LINUX -> {
             val c = if (a == PowerAction.SHUTDOWN) "systemctl poweroff" else "systemctl suspend"
@@ -95,7 +102,18 @@ object Ssh {
         override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
     }
 
-    suspend fun run(m: Machine, a: PowerAction): SshResult = withContext(Dispatchers.IO) {
+    private fun friendly(e: Exception): String {
+        val msg = e.message.orEmpty()
+        return when {
+            "changed" in msg.lowercase() || "hostkey" in msg.lowercase() ->
+                "A chave SSH do host mudou! Possível ataque. Repor a chave na edição se for legítimo."
+            "auth" in msg.lowercase() -> "Autenticação SSH falhou"
+            else -> "Erro SSH: $msg"
+        }
+    }
+
+    /** Executa um comando por SSH. `exit` = -1 se a ligação caiu (máquina desligou/suspendeu). */
+    suspend fun exec(m: Machine, cmd: String, stdin: String?, waitMs: Long = 8000): ExecResult = withContext(Dispatchers.IO) {
         val repo = PinnedRepo(m.hostKey)
         val jsch = JSch()
         jsch.hostKeyRepository = repo
@@ -109,7 +127,7 @@ object Ssh {
                 )
             }
         } catch (e: Exception) {
-            return@withContext SshResult(false, "Chave privada inválida ou passphrase errada: ${e.message}")
+            return@withContext ExecResult(-2, "", null, "Chave privada inválida ou passphrase errada: ${e.message}")
         }
         val session = jsch.getSession(m.user, m.host, m.sshPort)
         try {
@@ -121,29 +139,52 @@ object Ssh {
             )
             session.connect(8000)
             val ch = session.openChannel("exec") as ChannelExec
-            ch.setCommand(command(m, a))
-            // sudo -S lê a palavra-passe do stdin (com chave SSH, só se houver palavra-passe sudo)
-            ch.setInputStream(ByteArrayInputStream("${m.password}\n".toByteArray()))
+            ch.setCommand(cmd)
+            ch.setInputStream(ByteArrayInputStream((stdin ?: "").toByteArray()))
+            val out = java.io.ByteArrayOutputStream()
+            ch.setOutputStream(out)
             ch.connect(5000)
-            val deadline = System.currentTimeMillis() + 8000
+            val deadline = System.currentTimeMillis() + waitMs
             while (!ch.isClosed && session.isConnected && System.currentTimeMillis() < deadline) Thread.sleep(100)
-            val code = ch.exitStatus // -1 se a ligação caiu (a máquina desligou/suspendeu)
+            val code = ch.exitStatus
             ch.disconnect()
-            if (code == 0 || code == -1) SshResult(true, "Comando enviado", repo.captured)
-            else SshResult(false, "Comando falhou (código $code). Verifique permissões/sudo.", repo.captured)
+            ExecResult(code, out.toString(Charsets.UTF_8.name()), repo.captured)
         } catch (e: Exception) {
-            val msg = e.message.orEmpty()
-            SshResult(
-                false,
-                when {
-                    "changed" in msg.lowercase() || "hostkey" in msg.lowercase() ->
-                        "A chave SSH do host mudou! Possível ataque. Repor a chave na edição se for legítimo."
-                    "auth" in msg.lowercase() -> "Autenticação SSH falhou"
-                    else -> "Erro SSH: $msg"
-                },
-            )
+            ExecResult(-2, "", repo.captured, friendly(e))
         } finally {
             session.disconnect()
         }
+    }
+
+    suspend fun run(m: Machine, a: PowerAction): SshResult {
+        // sudo -S lê a palavra-passe do stdin (com chave SSH, só se houver palavra-passe sudo)
+        val r = exec(m, command(m, a), "${m.password}\n")
+        return when {
+            r.error != null -> SshResult(false, r.error, r.learnedHostKey)
+            r.exit == 0 || r.exit == -1 -> SshResult(true, "Comando enviado", r.learnedHostKey)
+            else -> SshResult(false, "Comando falhou (código ${r.exit}). Verifique permissões/sudo.", r.learnedHostKey)
+        }
+    }
+
+    /** Lê o MAC da interface com o IP da máquina (Linux, depois Windows). */
+    suspend fun fetchMac(m: Machine): MacInfo {
+        val ip = m.host.trim()
+        val isIp = IPV4.matches(ip)
+        val linux = if (isIp)
+            "dev=$(ip -o -4 addr show | awk -v ip='$ip' '\$4 ~ \"^\"ip\"/\" {print \$2; exit}'); cat /sys/class/net/\$dev/address"
+        else "cat /sys/class/net/$(ip route show default | awk '{print $5; exit}')/address"
+        val win = if (isIp)
+            "powershell -NoProfile -Command \"(Get-NetIPAddress -IPAddress '$ip' | Get-NetAdapter).MacAddress\""
+        else
+            "powershell -NoProfile -Command \"(Get-NetAdapter | Where-Object Status -eq Up | Select-Object -First 1).MacAddress\""
+
+        val r1 = exec(m, linux, null)
+        if (r1.error != null) return MacInfo(null, null, r1.learnedHostKey, r1.error)
+        MAC_RE.find(r1.out)?.let { return MacInfo(it.value.replace('-', ':').uppercase(), OsType.LINUX, r1.learnedHostKey) }
+        val key = r1.learnedHostKey ?: m.hostKey
+        val r2 = exec(m.copy(hostKey = key), win, null)
+        if (r2.error != null) return MacInfo(null, null, key, r2.error)
+        MAC_RE.find(r2.out)?.let { return MacInfo(it.value.replace('-', ':').uppercase(), OsType.WINDOWS, key) }
+        return MacInfo(null, null, key, "Não foi possível obter o MAC (a interface não foi encontrada)")
     }
 }

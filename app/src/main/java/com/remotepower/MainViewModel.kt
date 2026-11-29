@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 
@@ -13,6 +14,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val machines = mutableStateListOf<Machine>().also { it.addAll(store.load()) }
     val status = mutableStateMapOf<String, Status>()
     val busy = mutableStateMapOf<String, Boolean>()
+    val found = mutableStateListOf<Found>()
+    var scanning by androidx.compose.runtime.mutableStateOf(false)
+        private set
+    var subnet by androidx.compose.runtime.mutableStateOf<Subnet?>(null)
+        private set
+    private var scanJob: Job? = null
+
+    fun startDiscovery() {
+        scanJob?.cancel()
+        found.clear()
+        val sn = Discovery.localSubnet(getApplication())
+        subnet = sn
+        if (sn == null) { messages.tryEmit("Sem rede IPv4 ativa (ligue-se ao Wi-Fi)"); return }
+        scanning = true
+        scanJob = viewModelScope.launch {
+            try {
+                Discovery.scan(sn).collect { f ->
+                    found.add(f)
+                    found.sortBy { it.ip.split(".").fold(0L) { a, p -> a * 256 + p.toLong() } }
+                }
+            } finally { scanning = false }
+        }
+    }
+
+    fun stopDiscovery() { scanJob?.cancel(); scanning = false }
+
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     fun refresh() {

@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,12 +31,22 @@ fun RemotePowerApp(vm: MainViewModel) {
     MaterialTheme(colorScheme = if (androidx.compose.foundation.isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
         val snack = remember { SnackbarHostState() }
         var editing by remember { mutableStateOf<Machine?>(null) }
+        var discovering by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf<Pair<Machine, PowerAction>?>(null) }
 
         LaunchedEffect(Unit) { vm.messages.collect { snack.showSnackbar(it) } }
 
         Scaffold(
-            topBar = { TopAppBar(title = { Text("Remote Power") }) },
+            topBar = {
+                TopAppBar(
+                    title = { Text("Remote Power") },
+                    actions = {
+                        IconButton(onClick = { discovering = true; vm.startDiscovery() }) {
+                            Icon(Icons.Default.Search, "Descobrir máquinas")
+                        }
+                    },
+                )
+            },
             snackbarHost = { SnackbarHost(snack) },
             floatingActionButton = {
                 FloatingActionButton(onClick = { editing = Machine() }) { Icon(Icons.Default.Add, "Adicionar") }
@@ -57,6 +69,24 @@ fun RemotePowerApp(vm: MainViewModel) {
                     }
                 }
             }
+        }
+
+        if (discovering) {
+            DiscoveryDialog(
+                vm,
+                onDismiss = { vm.stopDiscovery(); discovering = false },
+                onPick = { f ->
+                    vm.stopDiscovery(); discovering = false
+                    editing = Machine(
+                        name = f.hostname?.substringBefore('.') ?: f.ip,
+                        host = f.ip,
+                        mac = f.mac ?: "",
+                        broadcast = vm.subnet?.broadcast ?: "255.255.255.255",
+                        os = f.os,
+                        useSudo = f.os == OsType.LINUX,
+                    )
+                },
+            )
         }
 
         editing?.let { m ->
@@ -132,6 +162,9 @@ private fun MachineCard(
 private fun EditDialog(m: Machine, isNew: Boolean, onDismiss: () -> Unit, onSave: (Machine) -> Unit, onDelete: () -> Unit) {
     var d by remember { mutableStateOf(m) }
     val macOk = runCatching { Wol.parseMac(d.mac) }.isSuccess
+    val scope = rememberCoroutineScope()
+    var macMsg by remember { mutableStateOf<String?>(null) }
+    var macBusy by remember { mutableStateOf(false) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri?.let {
@@ -195,6 +228,24 @@ private fun EditDialog(m: Machine, isNew: Boolean, onDismiss: () -> Unit, onSave
                         Switch(d.useSudo, { d = d.copy(useSudo = it) }); Spacer(Modifier.width(8.dp)); Text("Usar sudo")
                     }
                 }
+                OutlinedButton(
+                    enabled = !macBusy && d.host.isNotBlank() && d.user.isNotBlank() &&
+                        (d.auth == AuthMode.PASSWORD && d.password.isNotEmpty() || d.privateKey.contains("PRIVATE KEY")),
+                    onClick = {
+                        macBusy = true; macMsg = "A ligar por SSH…"
+                        scope.launch {
+                            val r = Ssh.fetchMac(d)
+                            d = d.copy(
+                                mac = r.mac ?: d.mac,
+                                os = r.os ?: d.os,
+                                hostKey = d.hostKey ?: r.learnedHostKey,
+                            )
+                            macMsg = if (r.mac != null) "MAC obtido: ${r.mac}" else r.error
+                            macBusy = false
+                        }
+                    },
+                ) { Text("Obter MAC por SSH (preencha utilizador e credenciais)") }
+                macMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 if (d.hostKey != null) {
                     TextButton(onClick = { d = d.copy(hostKey = null) }) { Text("Repor chave SSH do host") }
                 }
@@ -205,5 +256,43 @@ private fun EditDialog(m: Machine, isNew: Boolean, onDismiss: () -> Unit, onSave
             TextButton(onClick = { onSave(d) }, enabled = d.host.isNotBlank() && macOk && (d.auth == AuthMode.PASSWORD || d.privateKey.contains("PRIVATE KEY"))) { Text("Guardar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun DiscoveryDialog(vm: MainViewModel, onDismiss: () -> Unit, onPick: (Found) -> Unit) {
+    val known = vm.machines.map { it.host }.toSet()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Descobrir máquinas") },
+        text = {
+            Column {
+                vm.subnet?.let { Text("Rede ${it.ip}/${it.prefix}", style = MaterialTheme.typography.bodySmall) }
+                if (vm.scanning) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                else Text("${vm.found.size} dispositivo(s) encontrado(s)", style = MaterialTheme.typography.bodySmall)
+                LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                    items(vm.found, key = { it.ip }) { f ->
+                        val added = f.ip in known
+                        ListItem(
+                            headlineContent = { Text(f.hostname ?: f.ip) },
+                            supportingContent = {
+                                Text(
+                                    "${f.ip} · " + (f.mac ?: "MAC desconhecido") +
+                                        " · " + f.os.name.lowercase() +
+                                        (if (added) " · já adicionada" else ""),
+                                )
+                            },
+                            modifier = Modifier.clickable(enabled = !added) { onPick(f) },
+                        )
+                    }
+                }
+                Text(
+                    "Sem MAC? Escolha a máquina e use \"Obter MAC por SSH\".",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { vm.startDiscovery() }, enabled = !vm.scanning) { Text("Procurar de novo") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Fechar") } },
     )
 }
