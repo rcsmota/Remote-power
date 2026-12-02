@@ -191,6 +191,10 @@ private fun EditDialog(m: Machine, isNew: Boolean, onDismiss: () -> Unit, onSave
                     singleLine = true, isError = d.mac.isNotEmpty() && !macOk,
                 )
                 OutlinedTextField(d.broadcast, { d = d.copy(broadcast = it.trim()) }, label = { Text("Broadcast (ex.: 192.168.1.255)") }, singleLine = true)
+                OutlinedTextField(
+                    d.wolPort.toString(), { d = d.copy(wolPort = it.toIntOrNull() ?: 9) }, label = { Text("Porta WoL (normalmente 9)") },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OsType.entries.forEach { os ->
                         FilterChip(

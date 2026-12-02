@@ -16,6 +16,7 @@ data class Machine(
     val mac: String = "",
     val host: String = "",
     val broadcast: String = "255.255.255.255",
+    val wolPort: Int = 9,
     val os: OsType = OsType.LINUX,
     val sshPort: Int = 22,
     val user: String = "",
@@ -30,7 +31,7 @@ data class Machine(
 ) {
     fun toJson() = JSONObject().apply {
         put("id", id); put("name", name); put("mac", mac); put("host", host)
-        put("broadcast", broadcast); put("os", os.name); put("sshPort", sshPort)
+        put("broadcast", broadcast); put("wolPort", wolPort); put("os", os.name); put("sshPort", sshPort)
         put("user", user); put("password", password); put("useSudo", useSudo)
         put("auth", auth.name); put("privateKey", privateKey); put("passphrase", passphrase)
         put("hostKey", hostKey ?: JSONObject.NULL)
@@ -43,6 +44,7 @@ data class Machine(
             mac = o.optString("mac"),
             host = o.optString("host"),
             broadcast = o.optString("broadcast", "255.255.255.255"),
+            wolPort = o.optInt("wolPort", 9),
             os = runCatching { OsType.valueOf(o.optString("os")) }.getOrDefault(OsType.LINUX),
             sshPort = o.optInt("sshPort", 22),
             user = o.optString("user"),

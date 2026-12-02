@@ -27,15 +27,25 @@ object Wol {
         return ByteArray(6) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
 
-    /** Envia o magic packet (6×FF + 16×MAC) por UDP broadcast nas portas 9 e 7. */
-    suspend fun send(m: Machine) = withContext(Dispatchers.IO) {
+    /**
+     * Envia o magic packet (6×FF + 16×MAC) por UDP, 3 vezes (200 ms entre cada), para a porta
+     * configurada e para 9/7. Repetir ajuda quando o 1.º pacote se perde (ex.: túnel VPN "frio").
+     * Devolve uma descrição do que foi enviado.
+     */
+    suspend fun send(m: Machine): String = withContext(Dispatchers.IO) {
         val mac = parseMac(m.mac)
         val payload = ByteArray(6) { 0xFF.toByte() } + ByteArray(16 * 6) { mac[it % 6] }
-        val target = InetAddress.getByName(m.broadcast.ifBlank { "255.255.255.255" })
+        val dest = m.broadcast.ifBlank { "255.255.255.255" }
+        val target = InetAddress.getByName(dest)
+        val ports = (listOf(m.wolPort) + listOf(9, 7)).distinct()
         DatagramSocket().use { s ->
             s.broadcast = true
-            for (port in intArrayOf(9, 7)) s.send(DatagramPacket(payload, payload.size, target, port))
+            repeat(3) { i ->
+                for (port in ports) s.send(DatagramPacket(payload, payload.size, target, port))
+                if (i < 2) kotlinx.coroutines.delay(200)
+            }
         }
+        "$dest porta ${ports.joinToString("/")}, 3×"
     }
 }
 
