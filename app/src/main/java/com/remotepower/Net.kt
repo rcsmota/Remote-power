@@ -1,5 +1,8 @@
 package com.remotepower
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
@@ -27,25 +30,45 @@ object Wol {
         return ByteArray(6) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
 
+    /** Rede VPN ativa, se existir. */
+    @Suppress("DEPRECATION")
+    private fun vpnNetwork(ctx: Context): android.net.Network? {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        return cm.allNetworks.firstOrNull {
+            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        }
+    }
+
     /**
-     * Envia o magic packet (6×FF + 16×MAC) por UDP, 3 vezes (200 ms entre cada), para a porta
-     * configurada e para 9/7. Repetir ajuda quando o 1.º pacote se perde (ex.: túnel VPN "frio").
+     * Envia o magic packet (6×FF + 16×MAC) por UDP, 3 vezes (200 ms entre cada), para o broadcast
+     * e também em unicast para o IP da máquina, nas portas configurada/9/7. Se houver uma VPN ativa,
+     * o socket é ligado explicitamente a ela (evita que o pacote saia pelo 5G/Wi-Fi).
      * Devolve uma descrição do que foi enviado.
      */
-    suspend fun send(m: Machine): String = withContext(Dispatchers.IO) {
+    suspend fun send(m: Machine, ctx: Context): String = withContext(Dispatchers.IO) {
         val mac = parseMac(m.mac)
         val payload = ByteArray(6) { 0xFF.toByte() } + ByteArray(16 * 6) { mac[it % 6] }
         val dest = m.broadcast.ifBlank { "255.255.255.255" }
-        val target = InetAddress.getByName(dest)
+        val targets = buildList {
+            add(InetAddress.getByName(dest))
+            if (Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(m.host.trim()) && m.host.trim() != dest) {
+                add(InetAddress.getByName(m.host.trim()))
+            }
+        }
         val ports = (listOf(m.wolPort) + listOf(9, 7)).distinct()
+        val vpn = vpnNetwork(ctx)
+        var via = "rede padrão"
         DatagramSocket().use { s ->
             s.broadcast = true
+            if (vpn != null) {
+                try { vpn.bindSocket(s); via = "VPN" } catch (e: Exception) { via = "rede padrão (falha a usar a VPN: ${e.message})" }
+            }
             repeat(3) { i ->
-                for (port in ports) s.send(DatagramPacket(payload, payload.size, target, port))
+                for (t in targets) for (port in ports) s.send(DatagramPacket(payload, payload.size, t, port))
                 if (i < 2) kotlinx.coroutines.delay(200)
             }
         }
-        "$dest porta ${ports.joinToString("/")}, 3×"
+        "${targets.joinToString("+") { it.hostAddress!! }} porta ${ports.joinToString("/")}, 3×, via $via"
     }
 }
 

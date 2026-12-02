@@ -66,7 +66,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun wake(m: Machine) = launchAction(m) {
-        val detail = Wol.send(m)
+        val detail = Wol.send(m, getApplication())
         messages.tryEmit("WoL enviado a ${m.name} ($detail)")
     }
 
